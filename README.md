@@ -3,11 +3,11 @@
 [![CI](https://github.com/mcgroarty/lxc-rack/actions/workflows/pre-commit.yml/badge.svg)](https://github.com/mcgroarty/lxc-rack/actions/workflows/pre-commit.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-Ansible playbooks to create a multi-container lab environment on a single Debian 13 VM using Incus.
+Ansible playbooks to create a multi-container lab environment on a Debian host using Incus.
 
 ## Prerequisites
 
-- Debian 13 (Trixie) VM with SSH access as root
+- Debian (Trixie tested) host or VM with SSH access as root (x64 and ARM64 tested)
 - Ansible installed on your control machine
 
 ## Quick Start
