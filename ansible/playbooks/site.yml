@@ -11,16 +11,28 @@
 # Usage (from repo root):
 #   ansible-playbook ansible/playbooks/site.yml
 
-- name: Generate inventory from configuration
+- name: Build dynamic inventory
   hosts: localhost
   connection: local
   gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../inventory/group_vars/all.yml"
   tasks:
-    - name: Render inventory file from template
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../inventory/hosts.j2"
-        dest: "{{ playbook_dir }}/../inventory/hosts"
-        mode: "0644"
+    - name: Add labhost to inventory
+      ansible.builtin.add_host:
+        name: "{{ labhost_hostname }}"
+        groups: labhost
+        ansible_host: "{{ labhost_fqdn }}"
+        ansible_user: "{{ labhost_user }}"
+
+    - name: Add containers to inventory
+      ansible.builtin.add_host:
+        name: "{{ item.name }}.{{ incus_dns_domain }}"
+        groups: containers
+        ansible_user: root
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: "-o ProxyJump={{ labhost_user }}@{{ labhost_fqdn }}"
+      loop: "{{ containers }}"
 
 - name: Configure lab host (Debian VM)
   hosts: labhost
