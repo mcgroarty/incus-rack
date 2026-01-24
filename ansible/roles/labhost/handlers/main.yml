@@ -23,3 +23,8 @@
   ansible.builtin.systemd:
     name: systemd-networkd
     state: restarted
+
+- name: Restart squid
+  ansible.builtin.systemd:
+    name: squid
+    state: restarted

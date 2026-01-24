@@ -2,10 +2,11 @@
 # =============================================================================
 # Labhost role - Configure Debian VM as Incus container host
 # =============================================================================
-# Implements DESIGN.md Stages 2-4:
+# Implements DESIGN.md Stages 2-5:
 #   - Stage 2: Base system configuration
 #   - Stage 3: Incus initialization
 #   - Stage 4: Host DNS configuration
+#   - Stage 5: Squid caching proxy
 
 # ---------------------------------------------------------------------------
 # Stage 2: Base System Configuration
@@ -64,35 +65,52 @@
       [IPv6AcceptRA]
       UseDNS=yes
     mode: "0644"
-  notify:
-    - Restart systemd-networkd
-    - Restart systemd-resolved
+  register: labhost_networkd_config
 
-- name: Enable systemd-networkd
+# Remove interface from /etc/network/interfaces to prevent conflict with systemd-networkd
+# ifupdown + dhcpcd and systemd-networkd cannot manage the same interface simultaneously
+# Regex uses (\s|$) to match interface name at end-of-line OR followed by whitespace
+- name: Check if interface is active in /etc/network/interfaces
+  ansible.builtin.shell: |
+    set -o pipefail
+    grep -E '^(auto|allow-hotplug|iface)\s+{{ labhost_primary_interface.stdout }}(\s|$)' /etc/network/interfaces | grep -v '^#'
+  args:
+    executable: /bin/bash
+  register: labhost_interfaces_check
+  failed_when: false
+  changed_when: false
+
+- name: Comment out interface in /etc/network/interfaces
+  ansible.builtin.shell: |
+    set -o pipefail
+    sed -i -E 's/^(auto|allow-hotplug|iface)(\s+{{ labhost_primary_interface.stdout }}(\s.*)?$)/# Disabled by Ansible: \1\2/' /etc/network/interfaces
+  args:
+    executable: /bin/bash
+  when: labhost_interfaces_check.rc == 0 and labhost_interfaces_check.stdout | length > 0
+  register: labhost_interfaces_disabled
+
+- name: Enable systemd-networkd for next boot
   ansible.builtin.systemd:
     name: systemd-networkd
     enabled: true
-    state: started
 
-- name: Disable dhcpcd if present
+- name: Disable dhcpcd for next boot
   ansible.builtin.systemd:
     name: dhcpcd
     enabled: false
-    state: stopped
   failed_when: false  # May not be installed
 
-- name: Enable and start systemd-resolved
+- name: Enable systemd-resolved for next boot
   ansible.builtin.systemd:
     name: systemd-resolved
     enabled: true
-    state: started
 
-- name: Flush handlers to apply network changes
-  ansible.builtin.meta: flush_handlers
-
-- name: Wait for network to stabilize after switching to systemd-networkd
-  ansible.builtin.pause:
-    seconds: 5
+# Reboot to cleanly switch network stacks - avoids race conditions
+- name: Reboot to apply network stack changes
+  ansible.builtin.reboot:
+    reboot_timeout: 120
+    msg: "Rebooting to switch from ifupdown/dhcpcd to systemd-networkd"
+  when: (labhost_interfaces_disabled.changed | default(false)) or (labhost_networkd_config.changed | default(false))
 
 - name: Wait for systemd-resolved to be ready
   ansible.builtin.command: resolvectl status
@@ -210,3 +228,56 @@
     name: incus-dns.service
     enabled: true
     state: started
+
+# ---------------------------------------------------------------------------
+# Stage 5: Squid Caching Proxy
+# ---------------------------------------------------------------------------
+# Provides HTTP/HTTPS caching proxy for containers to accelerate package
+# downloads and reduce bandwidth usage.
+
+- name: Install squid
+  ansible.builtin.apt:
+    name:
+      - squid
+    state: present
+  when: squid_enabled | default(true)
+  register: labhost_squid_installed
+
+- name: Stop squid for initial configuration
+  ansible.builtin.systemd:
+    name: squid
+    state: stopped
+  when:
+    - squid_enabled | default(true)
+    - labhost_squid_installed.changed
+
+- name: Deploy squid configuration
+  ansible.builtin.template:
+    src: squid.conf.j2
+    dest: /etc/squid/squid.conf
+    mode: "0644"
+    backup: true
+  when: squid_enabled | default(true)
+  notify: Restart squid
+
+- name: Ensure squid cache directory exists
+  ansible.builtin.file:
+    path: "{{ squid_cache_dir }}"
+    state: directory
+    owner: proxy
+    group: proxy
+    mode: "0750"
+  when: squid_enabled | default(true)
+
+- name: Initialize squid cache directories
+  ansible.builtin.command: squid -z
+  args:
+    creates: "{{ squid_cache_dir }}/00"
+  when: squid_enabled | default(true)
+
+- name: Enable and start squid service
+  ansible.builtin.systemd:
+    name: squid
+    enabled: true
+    state: started
+  when: squid_enabled | default(true)

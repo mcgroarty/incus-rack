@@ -24,6 +24,7 @@
         groups: labhost
         ansible_host: "{{ labhost_fqdn }}"
         ansible_user: "{{ labhost_user }}"
+      changed_when: false
 
     - name: Add containers to inventory
       ansible.builtin.add_host:
@@ -33,6 +34,7 @@
         ansible_python_interpreter: /usr/bin/python3
         ansible_ssh_common_args: "-o ProxyJump={{ labhost_user }}@{{ labhost_fqdn }}"
       loop: "{{ containers }}"
+      changed_when: false
 
 - name: Configure lab host (Debian VM)
   hosts: labhost

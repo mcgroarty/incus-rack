@@ -2,12 +2,12 @@
 # =============================================================================
 # Containers role - Create and provision Incus containers
 # =============================================================================
-# Implements DESIGN.md Stages 5-6:
-#   - Stage 5: Container creation
-#   - Stage 6: Container provisioning (SSH, Python)
+# Implements DESIGN.md Stages 6-7:
+#   - Stage 6: Container creation
+#   - Stage 7: Container provisioning (proxy, SSH, Python)
 
 # ---------------------------------------------------------------------------
-# Stage 5: Container Creation
+# Stage 6: Container Creation
 # ---------------------------------------------------------------------------
 
 - name: Get list of existing containers
@@ -86,7 +86,7 @@
   changed_when: true
 
 # ---------------------------------------------------------------------------
-# Stage 6: Container Provisioning
+# Stage 7: Container Provisioning
 # ---------------------------------------------------------------------------
 
 - name: Check if openssh-server is installed in containers
@@ -99,6 +99,36 @@
   register: containers_ssh_installed
   changed_when: false
   failed_when: false
+
+# ---------------------------------------------------------------------------
+# Proxy Configuration
+# ---------------------------------------------------------------------------
+# Configure containers to use the host's squid proxy for HTTP/HTTPS traffic.
+# This improves package download speeds and reduces bandwidth usage.
+
+- name: Configure system-wide proxy in containers
+  ansible.builtin.shell: |
+    incus exec {{ item.name }} -- tee /etc/environment > /dev/null << 'EOF'
+    http_proxy=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    https_proxy=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    HTTP_PROXY=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    HTTPS_PROXY=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    no_proxy=localhost,127.0.0.1,{{ incus_dns_domain }}
+    NO_PROXY=localhost,127.0.0.1,{{ incus_dns_domain }}
+    EOF
+  loop: "{{ containers }}"
+  when: squid_enabled | default(true)
+  changed_when: false  # Idempotent write
+
+- name: Configure apt proxy in containers
+  ansible.builtin.shell: |
+    incus exec {{ item.name }} -- tee /etc/apt/apt.conf.d/01proxy > /dev/null << 'EOF'
+    Acquire::http::Proxy "http://{{ incus_bridge_ip }}:{{ squid_port }}/";
+    Acquire::https::Proxy "http://{{ incus_bridge_ip }}:{{ squid_port }}/";
+    EOF
+  loop: "{{ containers }}"
+  when: squid_enabled | default(true)
+  changed_when: false  # Idempotent write
 
 - name: Install SSH and Python in containers
   ansible.builtin.shell: |
@@ -115,6 +145,11 @@
   loop: "{{ containers }}"
   changed_when: false
 
+- name: Get host authorized_keys content
+  ansible.builtin.slurp:
+    src: /root/.ssh/authorized_keys
+  register: containers_host_auth_keys
+
 - name: Get current authorized_keys from containers
   ansible.builtin.shell: |
     set -o pipefail
@@ -129,7 +164,7 @@
   ansible.builtin.shell: |
     incus file push /root/.ssh/authorized_keys {{ item.item.name }}/root/.ssh/authorized_keys --mode=600
   loop: "{{ containers_current_auth_keys.results }}"
-  when: item.stdout != lookup('file', '/root/.ssh/authorized_keys', errors='ignore') | default('')
+  when: item.stdout | trim != (containers_host_auth_keys.content | b64decode | trim)
   changed_when: true
 
 - name: Check PermitRootLogin setting

@@ -124,6 +124,7 @@ The diagram below shows default values; actual IPs and names are configured in `
 | nftables           | Pre-installed in Trixie        | Packet filtering and NAT                          |
 | systemd-resolved   | `apt install systemd-resolved` | Host DNS resolution with per-interface config     |
 | openssh-server     | `apt install openssh-server`   | SSH access to containers for Ansible              |
+| squid              | `apt install squid`            | HTTP/HTTPS caching proxy for containers           |
 
 **Note:** On minimal Debian installations (netinst with only SSH server selected), `systemd-resolved` is not
 pre-installed and must be installed explicitly.
@@ -263,7 +264,35 @@ tasks:
       upgrade: dist
 ```
 
-#### 2.2 Install Required Packages
+#### 2.2 Network Stack Migration
+
+Debian's default netinst installation uses `ifupdown` with `dhcpcd` for network configuration
+(`/etc/network/interfaces`). This project migrates to `systemd-networkd` for better integration with `systemd-resolved`
+and cleaner DNS management for Incus containers.
+
+**Critical:** Both network stacks cannot manage the same interface simultaneously. If `ifupdown`/`dhcpcd` and
+`systemd-networkd` both try to manage the primary interface, a race condition occurs that can cause temporary network
+loss or SSH disconnection.
+
+The playbook handles this by:
+
+1. Creating a `systemd-networkd` configuration for the primary interface
+2. Commenting out the interface in `/etc/network/interfaces`
+3. Killing any running `dhcpcd` processes for that interface
+4. Restarting `systemd-networkd` to take over
+
+```yaml
+- name: Comment out interface in /etc/network/interfaces
+  replace:
+    path: /etc/network/interfaces
+    regexp: '^((?:auto|allow-hotplug|iface)\s+{{ interface }}\s.*)$'
+    replace: '# Disabled by Ansible - managed by systemd-networkd\n# \1'
+
+- name: Stop dhcpcd for interface
+  shell: pkill -f "dhcpcd.*{{ interface }}" || true
+```
+
+#### 2.3 Install Required Packages
 
 **Important:** Packages must be installed in a specific order. DNS (`systemd-resolved`) must be fully operational
 _before_ installing `incus`, because the incus daemon attempts to download metadata from the internet at startup. If DNS
@@ -320,7 +349,7 @@ should use a handler triggered by the package installation:
     state: present
 ```
 
-#### 2.3 Enable IP Forwarding
+#### 2.4 Enable IP Forwarding
 
 Create `/etc/sysctl.d/99-ip-forward.conf`:
 
@@ -330,7 +359,7 @@ net.ipv4.ip_forward = 1
 
 Apply with `sysctl --system`.
 
-#### 2.4 Configure nftables for NAT
+#### 2.5 Configure nftables for NAT
 
 Debian Trixie's default `/etc/nftables.conf` does not include a drop-in directory. Ansible should set this up
 idempotently:
@@ -384,7 +413,7 @@ This approach:
 
 Reload with `systemctl reload nftables`.
 
-#### 2.5 Add Ansible User to Incus Groups
+#### 2.6 Add Ansible User to Incus Groups
 
 ```yaml
 - name: Add user to incus-admin group
@@ -561,11 +590,86 @@ resolvectl status {{ incus_bridge_name }}
 
 ---
 
-### Stage 5: Container Creation
+### Stage 5: Squid Caching Proxy
 
 Ansible target: labhost
 
-#### 5.1 Launch Containers
+A caching proxy significantly improves package download performance for containers and reduces external bandwidth usage.
+When multiple containers install the same packages, only the first download hits the internet—subsequent requests are
+served from the host's cache.
+
+#### 5.1 Install and Configure Squid
+
+```yaml
+- name: Install squid
+  apt:
+    name:
+      - squid
+    state: present
+  when: squid_enabled | default(true)
+
+- name: Deploy squid configuration
+  template:
+    src: squid.conf.j2
+    dest: /etc/squid/squid.conf
+    mode: "0644"
+    backup: yes
+  notify: Restart squid
+  when: squid_enabled | default(true)
+
+- name: Ensure squid cache directory exists
+  file:
+    path: "{{ squid_cache_dir }}"
+    state: directory
+    owner: proxy
+    group: proxy
+    mode: "0750"
+  when: squid_enabled | default(true)
+
+- name: Initialize squid cache directories
+  command: squid -z
+  args:
+    creates: "{{ squid_cache_dir }}/00"
+  when: squid_enabled | default(true)
+
+- name: Enable and start squid service
+  systemd:
+    name: squid
+    enabled: yes
+    state: started
+  when: squid_enabled | default(true)
+```
+
+#### 5.2 Squid Configuration Highlights
+
+The squid configuration (`templates/squid.conf.j2`) includes:
+
+| Setting                | Value                                                     | Purpose                           |
+| ---------------------- | --------------------------------------------------------- | --------------------------------- |
+| Cache size             | `{{ squid_cache_size_mb }}` MB (default 1024)             | Disk cache for downloaded content |
+| Cache directory        | `{{ squid_cache_dir }}`                                   | Location of disk cache            |
+| Listen port            | `{{ squid_port }}`                                        | Proxy port (default 3128)         |
+| Access control         | `{{ incus_bridge_network }}/{{ incus_bridge_netmask }}`   | Only containers can use proxy     |
+| Debian package caching | 90-day retention                                          | `.deb` files cached aggressively  |
+| Maximum object size    | 512 MB                                                    | Accommodates large packages       |
+
+#### 5.3 Verify Squid is Running
+
+```bash
+systemctl status squid
+# Should show active (running)
+
+curl -x http://{{ incus_bridge_ip }}:{{ squid_port }} http://example.com
+# Should return the page content
+```
+
+---
+
+### Stage 6: Container Creation
+
+Ansible target: labhost
+
+#### 6.1 Launch Containers
 
 Using the `containers` list from `inventory/group_vars/all.yml`:
 
@@ -589,7 +693,7 @@ incus launch images:debian/13 node-2
 incus launch images:debian/13 node-3
 ```
 
-#### 5.2 Assign Static IPs (Optional)
+#### 6.2 Assign Static IPs (Optional)
 
 For containers with `ip` defined in the configuration:
 
@@ -626,7 +730,7 @@ Restart containers to apply:
 incus restart node-1 node-2 node-3
 ```
 
-#### 5.3 Configure Auto-Start
+#### 6.3 Configure Auto-Start
 
 Ensure containers start automatically when the host boots:
 
@@ -654,7 +758,7 @@ incus config set node-2 boot.autostart=true
 incus config set node-3 boot.autostart=true
 ```
 
-#### 5.4 Verify Container Networking
+#### 6.4 Verify Container Networking
 
 ```bash
 incus list
@@ -667,11 +771,44 @@ incus exec {{ containers[0].name }} -- curl -I https://example.com
 
 ---
 
-### Stage 6: Container Provisioning
+### Stage 7: Container Provisioning
 
 Ansible target: containers (via labhost as bastion or direct)
 
-#### 6.1 Install SSH in Containers
+#### 7.1 Configure Proxy Settings
+
+Containers are configured to use the host's squid proxy for HTTP/HTTPS traffic:
+
+```yaml
+- name: Configure system-wide proxy in containers
+  shell: |
+    incus exec {{ item.name }} -- tee /etc/environment > /dev/null << 'EOF'
+    http_proxy=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    https_proxy=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    HTTP_PROXY=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    HTTPS_PROXY=http://{{ incus_bridge_ip }}:{{ squid_port }}/
+    no_proxy=localhost,127.0.0.1,{{ incus_dns_domain }}
+    NO_PROXY=localhost,127.0.0.1,{{ incus_dns_domain }}
+    EOF
+  loop: "{{ containers }}"
+  when: squid_enabled | default(true)
+
+- name: Configure apt proxy in containers
+  shell: |
+    incus exec {{ item.name }} -- tee /etc/apt/apt.conf.d/01proxy > /dev/null << 'EOF'
+    Acquire::http::Proxy "http://{{ incus_bridge_ip }}:{{ squid_port }}/";
+    Acquire::https::Proxy "http://{{ incus_bridge_ip }}:{{ squid_port }}/";
+    EOF
+  loop: "{{ containers }}"
+  when: squid_enabled | default(true)
+```
+
+This provides two layers of proxy configuration:
+
+- **`/etc/environment`**: System-wide environment variables (used by most applications including curl, wget)
+- **`/etc/apt/apt.conf.d/01proxy`**: Explicit apt configuration (ensures apt always uses the proxy)
+
+#### 7.2 Install SSH in Containers
 
 ```yaml
 - name: Check if openssh-server is installed in containers
@@ -689,7 +826,7 @@ Ansible target: containers (via labhost as bastion or direct)
   when: item.rc != 0
 ```
 
-#### 6.2 Configure SSH Keys for Root Access
+#### 7.3 Configure SSH Keys for Root Access
 
 ```yaml
 - name: Ensure .ssh directory exists in containers
@@ -728,7 +865,7 @@ Ansible target: containers (via labhost as bastion or direct)
 **Note:** These containers are generic base images. Downstream projects that use this lab environment are responsible
 for hardening SSH access as appropriate for their use case.
 
-#### 6.3 Verify SSH Access
+#### 7.4 Verify SSH Access
 
 From labhost:
 
@@ -738,9 +875,9 @@ ssh root@node-1.lab.incus
 
 ---
 
-### Stage 7: Ansible Inventory Setup
+### Stage 8: Ansible Inventory Setup
 
-#### 7.1 Configuration File
+#### 8.1 Configuration File
 
 Create `inventory/group_vars/all.yml` as the central configuration for the lab environment:
 
@@ -792,12 +929,13 @@ before running any playbooks.
 
 This configuration file is referenced throughout the playbooks for:
 
-- Container creation loops (Stage 5)
+- Container creation loops (Stage 6)
 - Static IP assignment
 - Network/bridge configuration (Stage 3)
+- Squid proxy settings (Stage 5)
 - Inventory generation
 
-#### 7.2 Inventory Template
+#### 8.2 Inventory Template
 
 The inventory file is automatically generated from a Jinja2 template (`inventory/hosts.j2`) as the first step of the
 playbook. This allows the container list to be dynamically built from the `containers` variable in `group_vars/all.yml`.
@@ -834,7 +972,7 @@ ansible_python_interpreter=/usr/bin/python3
 ansible_ssh_common_args='-o ProxyJump={{ labhost_user }}@{{ labhost_fqdn }}'
 ```
 
-#### 7.3 Alternative: Direct Access via labhost
+#### 8.3 Alternative: Direct Access via labhost
 
 If running Ansible from within labhost, no proxy jump needed:
 

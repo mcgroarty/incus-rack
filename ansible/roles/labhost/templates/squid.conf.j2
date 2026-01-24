@@ -1,0 +1,84 @@
+# Squid proxy configuration for incus-rack lab environment
+# Managed by Ansible - do not edit manually
+
+# Listening port
+http_port {{ squid_port }}
+
+# Access control lists
+acl localnet src {{ incus_bridge_network }}/{{ incus_bridge_netmask }}
+acl SSL_ports port 443
+acl Safe_ports port 80          # http
+acl Safe_ports port 21          # ftp
+acl Safe_ports port 443         # https
+acl Safe_ports port 70          # gopher
+acl Safe_ports port 210         # wais
+acl Safe_ports port 1025-65535  # unregistered ports
+acl Safe_ports port 280         # http-mgmt
+acl Safe_ports port 488         # gss-http
+acl Safe_ports port 591         # filemaker
+acl Safe_ports port 777         # multiling http
+
+# Access rules
+http_access deny !Safe_ports
+http_access deny CONNECT !SSL_ports
+http_access allow localhost manager
+http_access deny manager
+http_access allow localnet
+http_access allow localhost
+http_access deny all
+
+# Disk cache configuration
+# aufs provides better performance than ufs through async I/O
+# L1=16, L2=128 directories are appropriate for 1GB cache
+cache_dir aufs {{ squid_cache_dir }} {{ squid_cache_size_mb }} 16 128
+
+# Memory cache - hot objects served from RAM
+# Kept small since OS filesystem cache handles most caching when RAM is available
+cache_mem 64 MB
+
+# Object size limits
+minimum_object_size 1 KB
+maximum_object_size 256 MB
+maximum_object_size_in_memory 2 MB
+
+# Cache replacement policy - heap LFUDA works well for package caching
+# (Least Frequently Used with Dynamic Aging)
+cache_replacement_policy heap LFUDA
+memory_replacement_policy heap GDSF
+
+# Log configuration
+access_log daemon:/var/log/squid/access.log squid
+cache_log /var/log/squid/cache.log
+cache_store_log none
+
+# Refresh patterns for common package repositories
+# Debian/Ubuntu apt packages - cache for longer
+refresh_pattern -i \.deb$                   129600  100%  129600  reload-into-ims
+refresh_pattern -i \.udeb$                  129600  100%  129600  reload-into-ims
+refresh_pattern -i Packages\.gz$            0       20%   4320    refresh-ims
+refresh_pattern -i Packages\.xz$            0       20%   4320    refresh-ims
+refresh_pattern -i Sources\.gz$             0       20%   4320    refresh-ims
+refresh_pattern -i Release(\.gpg)?$         0       20%   4320    refresh-ims
+refresh_pattern -i InRelease$               0       20%   4320    refresh-ims
+
+# Generic refresh patterns
+refresh_pattern ^ftp:           1440    20%     10080
+refresh_pattern ^gopher:        1440    0%      1440
+refresh_pattern -i (/cgi-bin/|\?) 0     0%      0
+refresh_pattern .               0       20%     4320
+
+# Timeout settings
+connect_timeout 1 minute
+peer_connect_timeout 30 seconds
+read_timeout 15 minutes
+request_timeout 5 minutes
+
+# Shutdown behavior
+shutdown_lifetime 3 seconds
+
+# Hostname visibility (hide internal hostname)
+visible_hostname {{ labhost_hostname }}-proxy
+
+# Disable via header to reduce information leakage
+via off
+forwarded_for delete
