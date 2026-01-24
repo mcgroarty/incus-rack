@@ -1,0 +1,43 @@
+---
+# =============================================================================
+# Lab Environment Configuration
+# =============================================================================
+# This is the central configuration file for the lxc-rack lab environment.
+# Modify values here to customize your deployment.
+
+# Lab host (Debian VM) connection settings
+labhost_fqdn: labhost.example.com  # Replace with actual FQDN or IP
+labhost_hostname: labhost  # Hostname for the Debian VM
+labhost_user: root
+
+# -----------------------------------------------------------------------------
+# Container definitions
+# -----------------------------------------------------------------------------
+# Each container will be created with the specified name and optional static IP.
+# If ip is omitted, the container will receive a DHCP address from the pool.
+
+containers:
+  - name: node-1
+    ip: 192.168.100.10
+  - name: node-2
+    ip: 192.168.100.11
+  - name: node-3
+    ip: 192.168.100.12
+
+# Container defaults
+container_image: images:debian/13
+container_autostart: true
+
+# -----------------------------------------------------------------------------
+# Network settings (modify only if defaults conflict with your environment)
+# -----------------------------------------------------------------------------
+incus_bridge_name: incusbr0
+incus_bridge_ip: 192.168.100.1
+incus_bridge_netmask: 24
+incus_bridge_network: 192.168.100.0  # Network address (derived from bridge_ip)
+incus_dhcp_range: 192.168.100.10-192.168.100.200
+incus_dns_domain: lab.incus
+
+# Storage pool
+incus_storage_driver: btrfs
+incus_storage_size: 50GiB

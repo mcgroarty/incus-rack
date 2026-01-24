@@ -1,0 +1,152 @@
+---
+# =============================================================================
+# Containers role - Create and provision Incus containers
+# =============================================================================
+# Implements DESIGN.md Stages 5-6:
+#   - Stage 5: Container creation
+#   - Stage 6: Container provisioning (SSH, Python)
+
+# ---------------------------------------------------------------------------
+# Stage 5: Container Creation
+# ---------------------------------------------------------------------------
+
+- name: Get list of existing containers
+  ansible.builtin.command: incus list --format csv --columns n
+  register: containers_existing_list
+  changed_when: false
+
+- name: Create containers
+  ansible.builtin.command: >
+    incus launch {{ item.image | default(container_image) }} {{ item.name }}
+  loop: "{{ containers }}"
+  when: item.name not in containers_existing_list.stdout_lines
+  changed_when: true
+  register: containers_creation_result
+
+- name: Wait for containers to be running  # noqa: no-handler
+  ansible.builtin.command: incus list {{ item.name }} --format csv --columns s
+  loop: "{{ containers }}"
+  register: containers_status_check
+  until: containers_status_check.stdout == "RUNNING"
+  retries: 30
+  delay: 2
+  changed_when: false
+  when: containers_creation_result is changed
+
+# ---------------------------------------------------------------------------
+# Static IP Assignment
+# ---------------------------------------------------------------------------
+
+- name: Get current container IP configuration
+  ansible.builtin.shell: |
+    set -o pipefail
+    incus config device get {{ item.name }} eth0 ipv4.address 2>/dev/null || echo ""
+  args:
+    executable: /bin/bash
+  loop: "{{ containers | selectattr('ip', 'defined') | list }}"
+  register: containers_current_ips
+  changed_when: false
+
+- name: Assign static IPs to containers
+  ansible.builtin.command: >
+    incus config device override {{ item.item.name }} eth0 ipv4.address={{ item.item.ip }}
+  loop: "{{ containers_current_ips.results }}"
+  when: item.stdout != item.item.ip
+  changed_when: true
+  register: containers_ip_changes
+
+- name: Restart containers to apply IP changes  # noqa: no-handler
+  ansible.builtin.command: incus restart {{ item.item.item.name }}
+  loop: "{{ containers_ip_changes.results }}"
+  when: item.changed | default(false)
+  changed_when: true
+
+# ---------------------------------------------------------------------------
+# Auto-Start Configuration
+# ---------------------------------------------------------------------------
+
+- name: Get current auto-start configuration
+  ansible.builtin.shell: |
+    set -o pipefail
+    incus config get {{ item.name }} boot.autostart 2>/dev/null || echo ""
+  args:
+    executable: /bin/bash
+  loop: "{{ containers }}"
+  register: containers_current_autostart
+  changed_when: false
+  when: container_autostart | default(true)
+
+- name: Enable container auto-start
+  ansible.builtin.command: incus config set {{ item.item.name }} boot.autostart=true
+  loop: "{{ containers_current_autostart.results }}"
+  when:
+    - container_autostart | default(true)
+    - item.stdout is defined
+    - item.stdout != "true"
+  changed_when: true
+
+# ---------------------------------------------------------------------------
+# Stage 6: Container Provisioning
+# ---------------------------------------------------------------------------
+
+- name: Check if openssh-server is installed in containers
+  ansible.builtin.shell: |
+    set -o pipefail
+    incus exec {{ item.name }} -- dpkg -l openssh-server 2>/dev/null | grep -q '^ii'
+  args:
+    executable: /bin/bash
+  loop: "{{ containers }}"
+  register: containers_ssh_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install SSH and Python in containers
+  ansible.builtin.shell: |
+    incus exec {{ item.item.name }} -- apt-get update
+    incus exec {{ item.item.name }} -- apt-get install -y openssh-server python3
+  loop: "{{ containers_ssh_installed.results }}"
+  when: item.rc != 0
+  changed_when: true
+
+- name: Ensure .ssh directory exists in containers
+  ansible.builtin.shell: |
+    incus exec {{ item.name }} -- mkdir -p /root/.ssh
+    incus exec {{ item.name }} -- chmod 700 /root/.ssh
+  loop: "{{ containers }}"
+  changed_when: false
+
+- name: Get current authorized_keys from containers
+  ansible.builtin.shell: |
+    set -o pipefail
+    incus exec {{ item.name }} -- cat /root/.ssh/authorized_keys 2>/dev/null || echo ""
+  args:
+    executable: /bin/bash
+  loop: "{{ containers }}"
+  register: containers_current_auth_keys
+  changed_when: false
+
+- name: Push authorized_keys to containers
+  ansible.builtin.shell: |
+    incus file push /root/.ssh/authorized_keys {{ item.item.name }}/root/.ssh/authorized_keys --mode=600
+  loop: "{{ containers_current_auth_keys.results }}"
+  when: item.stdout != lookup('file', '/root/.ssh/authorized_keys', errors='ignore') | default('')
+  changed_when: true
+
+- name: Check PermitRootLogin setting
+  ansible.builtin.shell: |
+    set -o pipefail
+    incus exec {{ item.name }} -- grep -E '^PermitRootLogin yes' /etc/ssh/sshd_config
+  args:
+    executable: /bin/bash
+  loop: "{{ containers }}"
+  register: containers_root_login_check
+  changed_when: false
+  failed_when: false
+
+- name: Enable root login in sshd_config
+  ansible.builtin.shell: |
+    incus exec {{ item.item.name }} -- sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+    incus exec {{ item.item.name }} -- systemctl restart sshd
+  loop: "{{ containers_root_login_check.results }}"
+  when: item.rc != 0
+  changed_when: true

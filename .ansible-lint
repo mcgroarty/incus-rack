@@ -1,34 +1,11 @@
 ---
-# Ansible Lint Configuration
-
 profile: production
 
-# Offline mode - don't download collections during lint
-offline: false
-
-# Exclude paths from linting
 exclude_paths:
   - .github/
   - venv/
   - .ansible/
-  - test/
-  - molecule/
-  - ansible/vault/  # Encrypted vault files can't be linted
 
-# Enable/disable specific rules
-# skip_list:
-#   - yaml[line-length]
-#   - name[casing]
-
-# Enable additional rules
-# enable_list:
-#   - no-same-owner
-
-# Warn on specific rules instead of failing
 warn_list:
   - experimental
-  - role-name
   - yaml[line-length]
-
-# Custom task matchers
-task_name_prefix: "{stem} | "

@@ -1,0 +1,6 @@
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr {{ incus_bridge_network }}/{{ incus_bridge_netmask }} oifname != "{{ incus_bridge_name }}" masquerade
+    }
+}

@@ -1,0 +1,3 @@
+---
+# Handlers for containers role
+# Currently no handlers needed - container operations don't require service restarts

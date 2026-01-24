@@ -1,0 +1,30 @@
+---
+# =============================================================================
+# Site playbook for lxc-rack lab environment
+# =============================================================================
+# This playbook provisions a complete Incus container lab environment.
+#
+# Prerequisites:
+#   - SSH access to root@labhost must work without password prompts
+#   - Debian 13 (Trixie) installed on the VMware guest
+#
+# Usage (from repo root):
+#   ansible-playbook ansible/playbooks/site.yml
+#
+# Or generate inventory first:
+#   ansible localhost -m template -a "src=ansible/inventory/hosts.j2 dest=ansible/inventory/hosts"
+#   ansible-playbook ansible/playbooks/site.yml
+
+- name: Configure lab host (Debian VM)
+  hosts: labhost
+  become: true
+  gather_facts: true
+  roles:
+    - labhost
+
+- name: Provision containers
+  hosts: labhost
+  become: true
+  gather_facts: false
+  roles:
+    - containers

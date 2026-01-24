@@ -1,0 +1,28 @@
+config: {}
+networks:
+  - name: {{ incus_bridge_name }}
+    type: bridge
+    config:
+      ipv4.address: {{ incus_bridge_ip }}/{{ incus_bridge_netmask }}
+      ipv4.dhcp: "true"
+      ipv4.dhcp.ranges: {{ incus_dhcp_range }}
+      ipv4.nat: "false"
+      dns.domain: {{ incus_dns_domain }}
+      raw.dnsmasq: host-record={{ labhost_hostname }}.{{ incus_dns_domain }},{{ incus_bridge_ip }}
+      ipv6.address: none
+storage_pools:
+  - name: default
+    driver: {{ incus_storage_driver }}
+    config:
+      size: {{ incus_storage_size }}
+profiles:
+  - name: default
+    devices:
+      eth0:
+        name: eth0
+        network: {{ incus_bridge_name }}
+        type: nic
+      root:
+        path: /
+        pool: default
+        type: disk

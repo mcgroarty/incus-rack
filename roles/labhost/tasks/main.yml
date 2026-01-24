@@ -1,0 +1,123 @@
+---
+# =============================================================================
+# Labhost role - Configure Debian VM as Incus container host
+# =============================================================================
+# Implements DESIGN.md Stages 2-4:
+#   - Stage 2: Base system configuration
+#   - Stage 3: Incus initialization
+#   - Stage 4: Host DNS configuration
+
+# ---------------------------------------------------------------------------
+# Stage 2: Base System Configuration
+# ---------------------------------------------------------------------------
+
+- name: Update apt cache and upgrade packages
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    cache_valid_time: 3600
+
+- name: Install required packages
+  ansible.builtin.apt:
+    name:
+      - incus
+      - btrfs-progs
+      - dnsmasq-base
+      - nftables
+      - python3
+      - curl
+      - ca-certificates
+    state: present
+
+- name: Enable IP forwarding
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-ip-forward.conf
+    content: |
+      net.ipv4.ip_forward = 1
+    mode: "0644"
+  notify: Apply sysctl settings
+
+- name: Create nftables.d directory
+  ansible.builtin.file:
+    path: /etc/nftables.d
+    state: directory
+    mode: "0755"
+
+- name: Check if nftables.conf includes nftables.d
+  ansible.builtin.command: grep -q 'include "/etc/nftables.d/\*\.nft"' /etc/nftables.conf
+  register: labhost_nftables_include_check
+  failed_when: false
+  changed_when: false
+
+- name: Add include directive to nftables.conf
+  ansible.builtin.lineinfile:
+    path: /etc/nftables.conf
+    line: 'include "/etc/nftables.d/*.nft"'
+    insertafter: EOF
+  when: labhost_nftables_include_check.rc != 0
+  notify: Reload nftables
+
+- name: Create NAT rules file
+  ansible.builtin.template:
+    src: incus-nat.nft.j2
+    dest: /etc/nftables.d/incus-nat.nft
+    mode: "0644"
+  notify: Reload nftables
+
+- name: Add ansible user to incus-admin group
+  ansible.builtin.user:
+    name: "{{ ansible_user }}"
+    groups: incus-admin
+    append: true
+
+- name: Ensure nftables service is enabled and running
+  ansible.builtin.systemd:
+    name: nftables
+    enabled: true
+    state: started
+
+# ---------------------------------------------------------------------------
+# Stage 3: Incus Initialization
+# ---------------------------------------------------------------------------
+
+- name: Check if Incus is already initialized
+  ansible.builtin.command: incus storage list --format csv
+  register: labhost_incus_storage_check
+  changed_when: false
+  failed_when: false
+
+- name: Copy Incus preseed file
+  ansible.builtin.template:
+    src: incus-preseed.yaml.j2
+    dest: /root/incus-preseed.yaml
+    mode: "0600"
+  when: labhost_incus_storage_check.stdout == ""
+
+- name: Initialize Incus with preseed
+  ansible.builtin.shell: |
+    set -o pipefail
+    incus admin init --preseed < /root/incus-preseed.yaml
+  args:
+    executable: /bin/bash
+  when: labhost_incus_storage_check.stdout == ""
+  changed_when: true
+
+# ---------------------------------------------------------------------------
+# Stage 4: Host DNS Configuration
+# ---------------------------------------------------------------------------
+
+- name: Create incus-dns.service
+  ansible.builtin.template:
+    src: incus-dns.service.j2
+    dest: /etc/systemd/system/incus-dns.service
+    mode: "0644"
+  notify: Reload systemd daemon
+
+- name: Flush handlers to reload systemd if needed
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start incus-dns.service
+  ansible.builtin.systemd:
+    name: incus-dns.service
+    enabled: true
+    state: started
