@@ -150,3 +150,29 @@
   loop: "{{ containers_root_login_check.results }}"
   when: item.rc != 0
   changed_when: true
+
+# ---------------------------------------------------------------------------
+# Verification
+# ---------------------------------------------------------------------------
+
+- name: Verify SSH service is running in containers
+  ansible.builtin.command: incus exec {{ item.name }} -- systemctl is-active ssh
+  loop: "{{ containers }}"
+  register: containers_ssh_service
+  until: containers_ssh_service.rc == 0
+  retries: 5
+  delay: 3
+  changed_when: false
+
+- name: Display container status
+  ansible.builtin.command: incus exec {{ item.name }} -- sh -c 'echo "Hello world, from $(hostname)"'
+  loop: "{{ containers }}"
+  register: containers_hello
+  changed_when: false
+
+- name: Show hello messages
+  ansible.builtin.debug:
+    msg: "{{ item.stdout }}"
+  loop: "{{ containers_hello.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"

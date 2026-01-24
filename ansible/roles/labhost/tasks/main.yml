@@ -17,16 +17,42 @@
     upgrade: dist
     cache_valid_time: 3600
 
-- name: Install required packages
+# Install prerequisites first (without incus) - DNS must work before incus starts
+- name: Install base packages (excluding incus)
   ansible.builtin.apt:
     name:
-      - incus
       - btrfs-progs
       - dnsmasq-base
       - nftables
+      - systemd-resolved
       - python3
       - curl
       - ca-certificates
+    state: present
+  notify: Restart systemd-resolved
+
+- name: Enable and start systemd-resolved
+  ansible.builtin.systemd:
+    name: systemd-resolved
+    enabled: true
+    state: started
+
+- name: Flush handlers to restart systemd-resolved if needed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for systemd-resolved to be ready
+  ansible.builtin.command: resolvectl status
+  register: labhost_resolved_status
+  until: labhost_resolved_status.rc == 0
+  retries: 10
+  delay: 2
+  changed_when: false
+
+# Now that DNS is working, install incus
+- name: Install incus
+  ansible.builtin.apt:
+    name:
+      - incus
     state: present
 
 - name: Enable IP forwarding

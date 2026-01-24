@@ -268,6 +268,7 @@ packages:
   - btrfs-progs # required for btrfs storage driver
   - dnsmasq-base # dependency, but explicit is clearer
   - nftables
+  - systemd-resolved # provides resolvectl for per-interface DNS config
   - python3 # for Ansible on containers
   - curl
   - ca-certificates

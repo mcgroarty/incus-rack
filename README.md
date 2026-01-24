@@ -12,7 +12,7 @@ Ansible playbooks to create a multi-container lab environment on a single Debian
 1. **Configure** — Edit `ansible/inventory/group_vars/all.yml`:
 
    ```yaml
-   labhost_fqdn: 192.168.1.100  # Your VM's IP or hostname
+   labhost_fqdn: 192.168.1.100 # Your VM's IP or hostname
    ```
 
 2. **Generate inventory**:
@@ -33,6 +33,43 @@ Ansible playbooks to create a multi-container lab environment on a single Debian
 - DNS resolution between host and containers (`*.lab.incus`)
 - NAT for outbound internet access
 - SSH access to containers from the host
+
+## SSH Access to Containers
+
+Containers are on a private network behind the labhost. To SSH directly from your workstation, add a ProxyJump
+configuration to `~/.ssh/config`:
+
+```text
+Host lxc-test
+    HostName lxc-test.brianm.net
+    User root
+
+Host *.lab.incus
+    ProxyJump lxc-test
+    User root
+```
+
+Then connect directly:
+
+```bash
+ssh node-1.lab.incus
+```
+
+## Container Management
+
+Common commands (run on the labhost or via `ssh lxc-test`):
+
+| Action               | Command                     |
+| -------------------- | --------------------------- |
+| List all containers  | `incus list`                |
+| Start a container    | `incus start node-1`        |
+| Stop a container     | `incus stop node-1`         |
+| Restart a container  | `incus restart node-1`      |
+| Shell into container | `incus exec node-1 -- bash` |
+| Start all containers | `incus start --all`         |
+| Stop all containers  | `incus stop --all`          |
+
+For more advanced usage, see the [Incus documentation](https://linuxcontainers.org/incus/docs/main/).
 
 ## Customization
 
