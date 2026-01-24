@@ -1,0 +1,11 @@
+---
+repos:
+  - repo: https://github.com/racktopia/.github
+    rev: 2394c6381ff58d139890092bd111c42864752a23
+    hooks:
+      - id: racktopia-standards
+      - id: markdownlint
+      - id: yamllint
+      - id: ansible-lint
+      - id: ansible-syntax-check
+      - id: detect-secrets
