@@ -87,6 +87,7 @@
   args:
     executable: /bin/bash
   when: labhost_interfaces_check.rc == 0 and labhost_interfaces_check.stdout | length > 0
+  changed_when: true  # Only runs when check finds active interfaces
   register: labhost_interfaces_disabled
 
 - name: Enable systemd-networkd for next boot
