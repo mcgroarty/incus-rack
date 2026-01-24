@@ -2,7 +2,7 @@
 # =============================================================================
 # Lab Environment Configuration
 # =============================================================================
-# This is the central configuration file for the lxc-rack lab environment.
+# This is the central configuration file for the incus-rack lab environment.
 # Modify values here to customize your deployment.
 
 # Lab host (Debian VM) connection settings

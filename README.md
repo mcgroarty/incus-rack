@@ -1,4 +1,4 @@
-# lxc-rack
+# incus-rack
 
 Ansible playbooks to create a multi-container lab environment on a single Debian 13 VM using Incus.
 
@@ -15,17 +15,13 @@ Ansible playbooks to create a multi-container lab environment on a single Debian
    labhost_fqdn: 192.168.1.100 # Your VM's IP or hostname
    ```
 
-2. **Generate inventory**:
-
-   ```bash
-   ansible localhost -m template -a "src=ansible/inventory/hosts.j2 dest=ansible/inventory/hosts"
-   ```
-
-3. **Run**:
+2. **Run**:
 
    ```bash
    ansible-playbook ansible/playbooks/site.yml
    ```
+
+The playbook automatically generates the inventory file from your configuration before provisioning.
 
 ## What You Get
 
@@ -33,6 +29,14 @@ Ansible playbooks to create a multi-container lab environment on a single Debian
 - DNS resolution between host and containers (`*.lab.incus`)
 - NAT for outbound internet access
 - SSH access to containers from the host
+
+## Resource Allocation
+
+Containers share all available host CPU and memory without limits. This is intentional for homelab
+use where you're the sole user — no artificial constraints, maximum flexibility. The only fixed
+allocation is the shared 50GiB btrfs storage pool.
+
+To add limits later, use `incus config set <container> limits.memory 2GiB` or `limits.cpu 2`.
 
 ## SSH Access to Containers
 

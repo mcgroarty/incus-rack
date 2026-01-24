@@ -116,14 +116,17 @@ The diagram below shows default values; actual IPs and names are configured in `
 
 ## Components
 
-| Component          | Package Source               | Purpose                                           |
-| ------------------ | ---------------------------- | ------------------------------------------------- |
-| Debian 13 (Trixie) | VMware guest OS              | Host VM (ARM64 on Apple Silicon, AMD64 elsewhere) |
-| incus              | `apt install incus`          | Container runtime and management                  |
-| dnsmasq-base       | `apt install dnsmasq-base`   | DNS/DHCP for bridge (pulled by Incus)             |
-| nftables           | Pre-installed in Trixie      | Packet filtering and NAT                          |
-| systemd-resolved   | Pre-installed in Trixie      | Host DNS resolution with per-interface config     |
-| openssh-server     | `apt install openssh-server` | SSH access to containers for Ansible              |
+| Component          | Package Source                 | Purpose                                           |
+| ------------------ | ------------------------------ | ------------------------------------------------- |
+| Debian 13 (Trixie) | VMware guest OS                | Host VM (ARM64 on Apple Silicon, AMD64 elsewhere) |
+| incus              | `apt install incus`            | Container runtime and management                  |
+| dnsmasq-base       | `apt install dnsmasq-base`     | DNS/DHCP for bridge (pulled by Incus)             |
+| nftables           | Pre-installed in Trixie        | Packet filtering and NAT                          |
+| systemd-resolved   | `apt install systemd-resolved` | Host DNS resolution with per-interface config     |
+| openssh-server     | `apt install openssh-server`   | SSH access to containers for Ansible              |
+
+**Note:** On minimal Debian installations (netinst with only SSH server selected), `systemd-resolved` is not
+pre-installed and must be installed explicitly.
 
 ---
 
@@ -262,9 +265,14 @@ tasks:
 
 #### 2.2 Install Required Packages
 
+**Important:** Packages must be installed in a specific order. DNS (`systemd-resolved`) must be fully operational
+_before_ installing `incus`, because the incus daemon attempts to download metadata from the internet at startup. If DNS
+is not ready, incus caches the failure and image downloads fail.
+
+##### Step 1: Install base packages (excluding incus)
+
 ```yaml
 packages:
-  - incus
   - btrfs-progs # required for btrfs storage driver
   - dnsmasq-base # dependency, but explicit is clearer
   - nftables
@@ -272,6 +280,44 @@ packages:
   - python3 # for Ansible on containers
   - curl
   - ca-certificates
+```
+
+After installing `systemd-resolved`, the service must be restarted to properly register its D-Bus interface. Ansible
+should use a handler triggered by the package installation:
+
+```yaml
+- name: Install base packages (excluding incus)
+  apt:
+    name: "{{ packages }}"
+    state: present
+  notify: Restart systemd-resolved
+
+- name: Enable and start systemd-resolved
+  systemd:
+    name: systemd-resolved
+    enabled: yes
+    state: started
+
+- name: Flush handlers to restart systemd-resolved if needed
+  meta: flush_handlers
+
+- name: Wait for systemd-resolved to be ready
+  command: resolvectl status
+  register: resolved_status
+  until: resolved_status.rc == 0
+  retries: 10
+  delay: 2
+  changed_when: false
+```
+
+##### Step 2: Install incus (after DNS is working)
+
+```yaml
+- name: Install incus
+  apt:
+    name:
+      - incus
+    state: present
 ```
 
 #### 2.3 Enable IP Forwarding
@@ -753,11 +799,25 @@ This configuration file is referenced throughout the playbooks for:
 
 #### 7.2 Inventory Template
 
-The inventory file is generated from a Jinja2 template (`inventory/hosts.j2`). This allows the container list to be
-dynamically built from the `containers` variable in `group_vars/all.yml`.
+The inventory file is automatically generated from a Jinja2 template (`inventory/hosts.j2`) as the first step of the
+playbook. This allows the container list to be dynamically built from the `containers` variable in `group_vars/all.yml`.
 
-**Note:** The snippet below is a Jinja2 template, not a static INI file. Ansible's `template` module renders it before
-use, or you can pre-render it with `ansible localhost -m template`.
+The playbook includes a localhost play that renders the template before connecting to the labhost:
+
+```yaml
+- name: Generate inventory from configuration
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Render inventory file from template
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../inventory/hosts.j2"
+        dest: "{{ playbook_dir }}/../inventory/hosts"
+        mode: "0644"
+```
+
+**Template content (`inventory/hosts.j2`):**
 
 ```jinja
 [labhost]
@@ -902,6 +962,12 @@ incus copy {{ containers[0].name }}/baseline node-4
 ```
 
 ### Resource Limits
+
+By default, containers have **no CPU or memory limits** — they share all available host resources. This is intentional
+for homelab use where you're the sole user: no artificial constraints, maximum flexibility. The only fixed allocation is
+the shared btrfs storage pool (default 50GiB).
+
+To add limits if needed:
 
 ```bash
 incus config set {{ containers[0].name }} limits.memory=2GB
