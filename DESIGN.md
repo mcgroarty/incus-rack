@@ -264,49 +264,42 @@ tasks:
       upgrade: dist
 ```
 
-#### 2.2 Network Stack Migration
+#### 2.2 Container Name Resolution
 
-Debian's default netinst installation uses `ifupdown` with `dhcpcd` for network configuration
-(`/etc/network/interfaces`). This project migrates to `systemd-networkd` for better integration with `systemd-resolved`
-and cleaner DNS management for Incus containers.
-
-**Critical:** Both network stacks cannot manage the same interface simultaneously. If `ifupdown`/`dhcpcd` and
-`systemd-networkd` both try to manage the primary interface, a race condition occurs that can cause temporary network
-loss or SSH disconnection.
-
-The playbook handles this by:
-
-1. Creating a `systemd-networkd` configuration for the primary interface
-2. Commenting out the interface in `/etc/network/interfaces`
-3. Killing any running `dhcpcd` processes for that interface
-4. Restarting `systemd-networkd` to take over
+Container hostnames are added to `/etc/hosts` for simple, reliable name resolution from the host. This approach:
+- Requires no additional packages or services
+- Works on any Linux distribution
+- Survives reboots without service dependencies
+- Is fully idempotent via Ansible's `blockinfile` module
 
 ```yaml
-- name: Comment out interface in /etc/network/interfaces
-  replace:
-    path: /etc/network/interfaces
-    regexp: '^((?:auto|allow-hotplug|iface)\s+{{ interface }}\s.*)$'
-    replace: '# Disabled by Ansible - managed by systemd-networkd\n# \1'
+- name: Add container entries to /etc/hosts
+  blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} ANSIBLE MANAGED - Incus containers"
+    block: |
+      {% for container in containers %}
+      {{ container.ip }} {{ container.name }} {{ container.name }}.incus
+      {% endfor %}
+```
 
-- name: Stop dhcpcd for interface
-  shell: pkill -f "dhcpcd.*{{ interface }}" || true
+This produces:
+```
+# BEGIN ANSIBLE MANAGED - Incus containers
+192.168.100.10 node-1 node-1.incus
+192.168.100.11 node-2 node-2.incus
+192.168.100.12 node-3 node-3.incus
+# END ANSIBLE MANAGED - Incus containers
 ```
 
 #### 2.3 Install Required Packages
 
-**Important:** Packages must be installed in a specific order. DNS (`systemd-resolved`) must be fully operational
-_before_ installing `incus`, because the incus daemon attempts to download metadata from the internet at startup. If DNS
-is not ready, incus caches the failure and image downloads fail.
-
-##### Step 1: Install base packages (excluding incus)
-
 ```yaml
 packages:
-  - btrfs-progs # required for btrfs storage driver
-  - dnsmasq-base # dependency, but explicit is clearer
+  - btrfs-progs      # required for btrfs storage driver
+  - dnsmasq-base     # dependency, but explicit is clearer
   - nftables
-  - systemd-resolved # provides resolvectl for per-interface DNS config
-  - python3 # for Ansible on containers
+  - python3          # for Ansible on containers
   - curl
   - ca-certificates
 ```
@@ -530,62 +523,32 @@ incus network show incusbr0
 
 ---
 
-### Stage 4: Host DNS Configuration
+### Stage 4: Host DNS - Container Name Resolution
 
 Ansible target: labhost
 
-#### 4.1 Create systemd Service for Resolver Configuration
+#### 4.1 Add Container Entries to /etc/hosts
 
-The bridge must exist before configuring resolved. Create a oneshot service using Ansible's `template` module:
+Simple static entries in `/etc/hosts` provide reliable container name resolution:
 
 ```yaml
-- name: Create incus-dns.service
-  template:
-    src: incus-dns.service.j2
-    dest: /etc/systemd/system/incus-dns.service
-    mode: "0644"
-  register: dns_service_file
-
-- name: Reload systemd daemon
-  systemd:
-    daemon_reload: yes
-  when: dns_service_file.changed
-
-- name: Enable and start incus-dns.service
-  systemd:
-    name: incus-dns.service
-    enabled: yes
-    state: started
+- name: Add container entries to /etc/hosts
+  blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} ANSIBLE MANAGED - Incus containers"
+    block: |
+      {% for container in containers %}
+      {{ container.ip }} {{ container.name }} {{ container.name }}.{{ incus_dns_domain }}
+      {% endfor %}
 ```
 
-Template file `incus-dns.service.j2`:
+The `blockinfile` module is idempotent—it only modifies the file if the content differs.
 
-```ini
-[Unit]
-Description=Configure DNS for Incus bridge
-After=incus.service
-Requires=incus.service
-
-[Service]
-Type=oneshot
-ExecStartPre=/bin/sleep 2
-ExecStart=/usr/bin/resolvectl dns {{ incus_bridge_name }} {{ incus_bridge_ip }}
-ExecStart=/usr/bin/resolvectl domain {{ incus_bridge_name }} ~{{ incus_dns_domain }}
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-```
-
-The `template` module is inherently idempotent—no changes if the file content matches.
-
-#### 4.2 Verify DNS Configuration
+#### 4.2 Verify Name Resolution
 
 ```bash
-resolvectl status {{ incus_bridge_name }}
-# Should show:
-#   DNS Servers: {{ incus_bridge_ip }}
-#   DNS Domain: ~{{ incus_dns_domain }}
+ping node-1.incus
+ssh root@node-1.incus
 ```
 
 ---

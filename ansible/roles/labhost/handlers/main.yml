@@ -14,16 +14,6 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
-- name: Restart systemd-resolved
-  ansible.builtin.systemd:
-    name: systemd-resolved
-    state: restarted
-
-- name: Restart systemd-networkd
-  ansible.builtin.systemd:
-    name: systemd-networkd
-    state: restarted
-
 - name: Restart squid
   ansible.builtin.systemd:
     name: squid

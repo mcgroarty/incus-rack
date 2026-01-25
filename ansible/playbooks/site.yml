@@ -36,6 +36,16 @@
       loop: "{{ containers }}"
       changed_when: false
 
+- name: Bootstrap Python on lab host
+  hosts: labhost
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install Python using raw module
+      ansible.builtin.raw: |
+        test -e /usr/bin/python3 || (apt-get update && apt-get install -y python3)
+      changed_when: false
+
 - name: Configure lab host (Debian VM)
   hosts: labhost
   become: true

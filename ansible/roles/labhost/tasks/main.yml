@@ -18,119 +18,18 @@
     upgrade: dist
     cache_valid_time: 3600
 
-# Install prerequisites first (without incus) - DNS must work before incus starts
-- name: Install base packages (excluding incus)
+- name: Install base packages
   ansible.builtin.apt:
     name:
       - btrfs-progs
       - dnsmasq-base
       - nftables
-      - systemd-resolved
       - python3
       - curl
       - ca-certificates
-      - bind9-host  # for 'host' command used in DNS verification
     state: present
 
-# ---------------------------------------------------------------------------
-# Network configuration: Switch from dhcpcd to systemd-networkd
-# This ensures proper integration with systemd-resolved for DNS
-# ---------------------------------------------------------------------------
-
-- name: Detect primary network interface
-  ansible.builtin.shell: |
-    set -o pipefail
-    ip route show default | awk '/default/ {print $5; exit}'
-  register: labhost_primary_interface
-  changed_when: false
-
-- name: Create systemd-networkd configuration for primary interface
-  ansible.builtin.copy:
-    dest: "/etc/systemd/network/10-{{ labhost_primary_interface.stdout }}.network"
-    content: |
-      # Managed by Ansible - primary network interface
-      [Match]
-      Name={{ labhost_primary_interface.stdout }}
-
-      [Network]
-      DHCP=yes
-
-      [DHCPv4]
-      UseDNS=yes
-      UseRoutes=yes
-
-      [DHCPv6]
-      UseDNS=yes
-
-      [IPv6AcceptRA]
-      UseDNS=yes
-    mode: "0644"
-  register: labhost_networkd_config
-
-# Remove interface from /etc/network/interfaces to prevent conflict with systemd-networkd
-# ifupdown + dhcpcd and systemd-networkd cannot manage the same interface simultaneously
-# Regex uses (\s|$) to match interface name at end-of-line OR followed by whitespace
-- name: Check if interface is active in /etc/network/interfaces
-  ansible.builtin.shell: |
-    set -o pipefail
-    grep -E '^(auto|allow-hotplug|iface)\s+{{ labhost_primary_interface.stdout }}(\s|$)' /etc/network/interfaces | grep -v '^#'
-  args:
-    executable: /bin/bash
-  register: labhost_interfaces_check
-  failed_when: false
-  changed_when: false
-
-- name: Comment out interface in /etc/network/interfaces
-  ansible.builtin.shell: |
-    set -o pipefail
-    sed -i -E 's/^(auto|allow-hotplug|iface)(\s+{{ labhost_primary_interface.stdout }}(\s.*)?$)/# Disabled by Ansible: \1\2/' /etc/network/interfaces
-  args:
-    executable: /bin/bash
-  when: labhost_interfaces_check.rc == 0 and labhost_interfaces_check.stdout | length > 0
-  changed_when: true  # Only runs when check finds active interfaces
-  register: labhost_interfaces_disabled
-
-- name: Enable systemd-networkd for next boot
-  ansible.builtin.systemd:
-    name: systemd-networkd
-    enabled: true
-
-- name: Disable dhcpcd for next boot
-  ansible.builtin.systemd:
-    name: dhcpcd
-    enabled: false
-  failed_when: false  # May not be installed
-
-- name: Enable systemd-resolved for next boot
-  ansible.builtin.systemd:
-    name: systemd-resolved
-    enabled: true
-
-# Reboot to cleanly switch network stacks - avoids race conditions
-- name: Reboot to apply network stack changes
-  ansible.builtin.reboot:
-    reboot_timeout: 120
-    msg: "Rebooting to switch from ifupdown/dhcpcd to systemd-networkd"
-  when: (labhost_interfaces_disabled.changed | default(false)) or (labhost_networkd_config.changed | default(false))
-
-- name: Wait for systemd-resolved to be ready
-  ansible.builtin.command: resolvectl status
-  register: labhost_resolved_status
-  until: labhost_resolved_status.rc == 0
-  retries: 10
-  delay: 2
-  changed_when: false
-
-# Verify DNS is working before continuing (catch issues early)
-- name: Verify DNS resolution is working
-  ansible.builtin.command: host deb.debian.org
-  register: labhost_dns_check
-  until: labhost_dns_check.rc == 0
-  retries: 5
-  delay: 3
-  changed_when: false
-
-# Now that DNS is working, install incus
+# Now install incus
 - name: Install incus
   ansible.builtin.apt:
     name:
@@ -211,24 +110,19 @@
   changed_when: true
 
 # ---------------------------------------------------------------------------
-# Stage 4: Host DNS Configuration
+# Stage 4: Host DNS - Add container entries to /etc/hosts
 # ---------------------------------------------------------------------------
+# Simple and reliable: static entries in /etc/hosts for container name resolution.
+# No services to manage, works on any Linux, survives reboots.
 
-- name: Create incus-dns.service
-  ansible.builtin.template:
-    src: incus-dns.service.j2
-    dest: /etc/systemd/system/incus-dns.service
-    mode: "0644"
-  notify: Reload systemd daemon
-
-- name: Flush handlers to reload systemd if needed
-  ansible.builtin.meta: flush_handlers
-
-- name: Enable and start incus-dns.service
-  ansible.builtin.systemd:
-    name: incus-dns.service
-    enabled: true
-    state: started
+- name: Add container entries to /etc/hosts
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} ANSIBLE MANAGED - Incus containers"
+    block: |
+      {% for container in containers %}
+      {{ container.ip }} {{ container.name }} {{ container.name }}.{{ incus_dns_domain }}
+      {% endfor %}
 
 # ---------------------------------------------------------------------------
 # Stage 5: Squid Caching Proxy
