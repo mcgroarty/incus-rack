@@ -40,4 +40,14 @@ incus_dns_domain: lab.incus
 
 # Storage pool
 incus_storage_driver: btrfs
-incus_storage_size: 50GiB
+incus_storage_size: 30GiB
+
+# -----------------------------------------------------------------------------
+# Squid proxy settings
+# -----------------------------------------------------------------------------
+# Squid caching proxy runs on the host and is available to all containers.
+# Containers are configured to use this proxy by default for HTTP/HTTPS.
+squid_enabled: true
+squid_port: 3128
+squid_cache_dir: /var/spool/squid
+squid_cache_size_mb: 1024  # 1GB disk cache
