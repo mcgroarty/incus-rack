@@ -24,6 +24,28 @@ Ansible playbooks to create a multi-container lab environment on a Debian host u
    ansible-playbook ansible/playbooks/site.yml
    ```
 
+### Using Local Overrides
+
+The repository defaults use example values. For actual deployments, create gitignored local override files:
+
+```bash
+# Create your base configuration
+cp ansible/inventory/group_vars/all.yml ansible/inventory/group_vars/all.local.yml
+# Edit with your actual hostnames, domains, and container definitions
+
+# Create environment-specific config
+touch ansible/inventory/group_vars/env-dev.local.yml
+```
+
+Then deploy with the wrapper script:
+
+```bash
+./deploy.sh dev              # Lint + deploy
+./deploy.sh dev --check      # Dry run
+```
+
+See [DESIGN.md](DESIGN.md#deployment) for the full configuration layering system.
+
 The playbook automatically generates the inventory file from your configuration before provisioning.
 
 ## What You Get

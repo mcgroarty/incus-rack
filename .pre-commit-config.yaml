@@ -9,3 +9,9 @@ repos:
       - id: ansible-lint
       - id: ansible-syntax-check
       - id: detect-secrets
+
+  - repo: https://github.com/koalaman/shellcheck-precommit
+    rev: v0.10.0
+    hooks:
+      - id: shellcheck
+        files: \.sh$

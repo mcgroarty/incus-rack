@@ -214,6 +214,104 @@ default.
 
 ---
 
+## Deployment
+
+### Configuration Layering
+
+The repository uses a layered configuration approach to separate public defaults from private deployment values:
+
+```text
+ansible/inventory/group_vars/
+├── all.yml                    # Defaults (checked into git)
+├── all.local.yml              # Your base overrides (gitignored)
+└── env-<environment>.local.yml # Per-environment overrides (gitignored)
+```
+
+**Precedence (lowest to highest):**
+
+1. `all.yml` — Repository defaults with example values
+2. `all.local.yml` — Your private base configuration (hostnames, domains, etc.)
+3. `env-<environment>.local.yml` — Environment-specific overrides (dev, staging, prod)
+
+Variables in later files completely replace those in earlier files. This is **full replacement**, not deep merging—a
+`containers` list in your local file replaces the entire default list, not individual items.
+
+### Local Override Files
+
+Files matching `*.local.yml` are gitignored and never committed. This allows:
+
+- Keeping actual hostnames, IPs, and domains private
+- Maintaining multiple environment configurations locally
+- Sharing the repository publicly with safe example values
+
+**Minimal override example** — only specify what differs from defaults:
+
+```yaml
+# all.local.yml
+---
+labhost_fqdn: myhost.example.com
+labhost_hostname: myhost
+incus_dns_domain: lab.example.com
+
+containers:
+  - name: web01
+    ip: 192.168.100.10
+  - name: db01
+    ip: 192.168.100.11
+```
+
+```yaml
+# env-dev.local.yml
+---
+containers:
+  - name: dev01
+    ip: 192.168.100.10
+```
+
+### Deploy Script
+
+The `deploy.sh` script handles configuration layering and validation:
+
+```bash
+./deploy.sh <environment> [ansible-playbook options...]
+```
+
+**What it does:**
+
+1. Changes to the repository root directory (enables running from anywhere)
+2. Validates that required local config files exist
+3. Runs ansible-lint with your local overrides
+4. If lint passes, runs ansible-playbook with layered overrides
+
+**Examples:**
+
+```bash
+./deploy.sh dev                    # Deploy to dev environment
+./deploy.sh dev --check            # Dry run (no changes)
+./deploy.sh staging --tags containers  # Deploy only container tasks
+./deploy.sh prod -v                # Verbose output
+./deploy.sh --lint-only dev        # Validate only, don't deploy
+```
+
+**Required files for `./deploy.sh dev`:**
+
+- `ansible/inventory/group_vars/all.local.yml`
+- `ansible/inventory/group_vars/env-dev.local.yml`
+
+### Direct Ansible Usage
+
+You can also run ansible-playbook directly with explicit overrides:
+
+```bash
+ansible-playbook ansible/playbooks/site.yml \
+  -e @ansible/inventory/group_vars/all.local.yml \
+  -e @ansible/inventory/group_vars/env-dev.local.yml
+```
+
+Later `-e @file` arguments take precedence over earlier ones.
+
+---
+
 ## Setup Stages
 
 **Idempotency:** All playbook tasks are designed to be idempotent. Running the playbook multiple times will:
@@ -267,6 +365,7 @@ tasks:
 #### 2.2 Container Name Resolution
 
 Container hostnames are added to `/etc/hosts` for simple, reliable name resolution from the host. This approach:
+
 - Requires no additional packages or services
 - Works on any Linux distribution
 - Survives reboots without service dependencies
@@ -284,7 +383,8 @@ Container hostnames are added to `/etc/hosts` for simple, reliable name resoluti
 ```
 
 This produces:
-```
+
+```text
 # BEGIN ANSIBLE MANAGED - Incus containers
 192.168.100.10 node-1 node-1.incus
 192.168.100.11 node-2 node-2.incus
@@ -296,10 +396,10 @@ This produces:
 
 ```yaml
 packages:
-  - btrfs-progs      # required for btrfs storage driver
-  - dnsmasq-base     # dependency, but explicit is clearer
+  - btrfs-progs # required for btrfs storage driver
+  - dnsmasq-base # dependency, but explicit is clearer
   - nftables
-  - python3          # for Ansible on containers
+  - python3 # for Ansible on containers
   - curl
   - ca-certificates
 ```
@@ -607,14 +707,14 @@ served from the host's cache.
 
 The squid configuration (`templates/squid.conf.j2`) includes:
 
-| Setting                | Value                                                     | Purpose                           |
-| ---------------------- | --------------------------------------------------------- | --------------------------------- |
-| Cache size             | `{{ squid_cache_size_mb }}` MB (default 1024)             | Disk cache for downloaded content |
-| Cache directory        | `{{ squid_cache_dir }}`                                   | Location of disk cache            |
-| Listen port            | `{{ squid_port }}`                                        | Proxy port (default 3128)         |
-| Access control         | `{{ incus_bridge_network }}/{{ incus_bridge_netmask }}`   | Only containers can use proxy     |
-| Debian package caching | 90-day retention                                          | `.deb` files cached aggressively  |
-| Maximum object size    | 512 MB                                                    | Accommodates large packages       |
+| Setting                | Value                                                   | Purpose                           |
+| ---------------------- | ------------------------------------------------------- | --------------------------------- |
+| Cache size             | `{{ squid_cache_size_mb }}` MB (default 1024)           | Disk cache for downloaded content |
+| Cache directory        | `{{ squid_cache_dir }}`                                 | Location of disk cache            |
+| Listen port            | `{{ squid_port }}`                                      | Proxy port (default 3128)         |
+| Access control         | `{{ incus_bridge_network }}/{{ incus_bridge_netmask }}` | Only containers can use proxy     |
+| Debian package caching | 90-day retention                                        | `.deb` files cached aggressively  |
+| Maximum object size    | 512 MB                                                  | Accommodates large packages       |
 
 #### 5.3 Verify Squid is Running
 
